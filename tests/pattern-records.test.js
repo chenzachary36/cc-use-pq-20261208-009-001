@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {mkdtemp,readFile,writeFile,readdir,rm} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {makeRoll,overview,renderTile,canonicalMarks,summarizeEvidence,versions} from '../mill/pattern.js';
+import {makeRoll,overview,renderTile,renderOverview,fabricLayout,canonicalMarks,summarizeEvidence,versions} from '../mill/pattern.js';
+import {clampWindow,tilesInWindow,fabricPoint,markFabric} from '../workbench/fabric.js';
 import {openRecords,receipt} from '../mill/submissions.js';
 import {analyzePixels} from '../workbench/tools/histogram.js';
 
@@ -26,6 +27,74 @@ test('public roll tiles expose dimensions but no solution witnesses and are dete
   assert.throws(()=>makeRoll({count:1}),/数量/);
   assert.throws(()=>makeRoll({count:37}),/数量/);
   assert.throws(()=>makeRoll({count:4.5}),/数量/);
+});
+
+test('fabric layout packs tiles into a deterministic non-overlapping grid without witnesses',()=>{
+  const layout = fabricLayout(index);
+  assert.deepEqual(fabricLayout(index),layout);
+  assert.ok(!JSON.stringify(layout).includes('witness'));
+  assert.equal(layout.tiles.length,index.tiles.length);
+  assert.ok(layout.tiles.every(tile=>Number.isInteger(tile.x)&&Number.isInteger(tile.y)&&tile.x>=0&&tile.y>=0));
+  const info = overview(index);
+  assert.deepEqual(info.fabric,layout.fabric);
+  assert.deepEqual(info.overview,layout.overview);
+  assert.equal(info.overview.scale,4);
+  assert.equal(info.overview.width,Math.ceil(layout.fabric.width/4));
+  assert.equal(info.overview.height,Math.ceil(layout.fabric.height/4));
+  assert.deepEqual(info.tiles,layout.tiles);
+  for (let i=0;i<layout.tiles.length;i++) {
+    for (let j=i+1;j<layout.tiles.length;j++) {
+      const a=layout.tiles[i],b=layout.tiles[j];
+      assert.ok(a.x+a.width<=b.x||b.x+b.width<=a.x||a.y+a.height<=b.y||b.y+b.height<=a.y,
+        '图块不得重叠 '+a.id+' '+b.id);
+    }
+  }
+  assert.ok(layout.fabric.width>=Math.max(...layout.tiles.map(tile=>tile.x+tile.width)));
+  assert.ok(layout.fabric.height>=Math.max(...layout.tiles.map(tile=>tile.y+tile.height)));
+  assert.equal(fabricLayout(makeRoll({count:16})).columns,4);
+});
+
+test('overview rendering downsamples raw fabric blocks and keeps defects visible',()=>{
+  const layout = fabricLayout(index);
+  const frame = renderOverview(index);
+  assert.equal(frame.length,layout.overview.width*layout.overview.height);
+  assert.deepEqual(renderOverview(index),frame);
+  const roughLayout = layout.tiles.find(tile=>tile.id===rough.id);
+  const raw = renderTile(index,rough.id);
+  let sum = 0;
+  for (let dy=0;dy<4;dy++) for (let dx=0;dx<4;dx++) sum += raw[dy*rough.width+dx];
+  const ox = roughLayout.x/4;
+  const oy = roughLayout.y/4;
+  assert.equal(frame[oy*layout.overview.width+ox],Math.round(sum/16));
+  const stained = index.tiles[2];
+  const stainLayout = layout.tiles.find(tile=>tile.id===stained.id);
+  const witness = stained.witnesses[0];
+  const defect = frame[Math.floor((stainLayout.y+witness.y)/4)*layout.overview.width+Math.floor((stainLayout.x+witness.x)/4)];
+  const cleanLayout = layout.tiles[0];
+  const clean = frame[Math.floor((cleanLayout.y+20)/4)*layout.overview.width+Math.floor((cleanLayout.x+20)/4)];
+  assert.ok(defect<clean-30,'全览应保留瑕疵明暗差异');
+});
+
+test('window geometry maps fabric points to raw tile coordinates across seams',()=>{
+  const layout = fabricLayout(index);
+  const corner = {u:layout.tiles[0].width,v:layout.tiles[0].height};
+  const rect = clampWindow(layout,corner.u,corner.v);
+  assert.deepEqual(tilesInWindow(layout,rect).map(tile=>tile.id),
+    ['swatch-01','swatch-02','swatch-04','swatch-05']);
+  assert.deepEqual(clampWindow(layout,0,0),{x:0,y:0,width:480,height:270});
+  const far = clampWindow(layout,layout.fabric.width,layout.fabric.height);
+  assert.equal(far.x+far.width,layout.fabric.width);
+  assert.equal(far.y+far.height,layout.fabric.height);
+  assert.deepEqual(fabricPoint(layout,corner.u,corner.v),{tile:'swatch-05',x:0,y:0});
+  assert.deepEqual(fabricPoint(layout,corner.u-1,corner.v-1),
+    {tile:'swatch-01',x:corner.u-1,y:corner.v-1});
+  assert.equal(fabricPoint(layout,layout.fabric.width-1,layout.fabric.height+5),null);
+  const shortRow = layout.tiles.at(-1);
+  assert.equal(fabricPoint(layout,shortRow.x+shortRow.width+2,shortRow.y+2),null);
+  const hit = fabricPoint(layout,corner.u+12,corner.v+12);
+  assert.deepEqual(markFabric(layout,{tile:hit.tile,kind:'stain',x:hit.x,y:hit.y}),
+    {u:corner.u+12,v:corner.v+12});
+  assert.throws(()=>markFabric(layout,{tile:'absent',kind:'break',x:1,y:1}),/布面/);
 });
 
 test('generated image bytes have declared lengths, reproducible weaving and actual defect pixels',()=>{

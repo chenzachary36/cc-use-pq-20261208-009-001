@@ -5,7 +5,7 @@ import {gzipSync} from 'node:zlib';
 import {setTimeout as pause} from 'node:timers/promises';
 import {screen} from './screen.js';
 import {openRecords,RecordProblem,receipt} from './submissions.js';
-import {makeRoll,overview,renderTile} from './pattern.js';
+import {makeRoll,overview,renderTile,renderOverview} from './pattern.js';
 import {readRelease} from '../lab/publish.js';
 
 function send(response,status,content,type,headers={}) {
@@ -80,6 +80,15 @@ export async function startMill(folder,options={}) {
       }
       if (route === '/api/roll') {
         json(response,200,overview(roll));
+        return;
+      }
+      if (route.startsWith('/overview/')) {
+        if (decodeURIComponent(route.slice('/overview/'.length)) !== roll.id) {
+          throw new RecordProblem(404,'找不到该版练习全览');
+        }
+        if (delay) await pause(delay);
+        if (!pixels.has('#overview')) pixels.set('#overview',Buffer.from(renderOverview(roll)));
+        send(response,200,pixels.get('#overview'),'application/octet-stream',{'Cache-Control':'private, max-age=300'});
         return;
       }
       if (route.startsWith('/tiles/')) {

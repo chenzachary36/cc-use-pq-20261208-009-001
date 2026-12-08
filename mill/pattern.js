@@ -48,11 +48,44 @@ export function makeRoll({version = 'plain', count = 8} = {}) {
   return {id: version + '-' + count, title: profile.name, version, profile, tiles};
 }
 
+export const overviewScale = 4;
+
+export function fabricLayout(roll) {
+  const columns = Math.ceil(Math.sqrt(roll.tiles.length));
+  const tiles = [];
+  let y = 0;
+  let width = 0;
+  for (let start = 0; start < roll.tiles.length; start += columns) {
+    const row = roll.tiles.slice(start, start + columns);
+    const height = Math.max(...row.map(tile => tile.height));
+    let x = 0;
+    for (const tile of row) {
+      tiles.push({id: tile.id, width: tile.width, height: tile.height, x, y});
+      x += tile.width;
+    }
+    width = Math.max(width, x);
+    y += height;
+  }
+  return {
+    columns,
+    fabric: {width, height: y},
+    overview: {
+      width: Math.ceil(width / overviewScale),
+      height: Math.ceil(y / overviewScale),
+      scale: overviewScale,
+    },
+    tiles,
+  };
+}
+
 export function overview(roll) {
+  const layout = fabricLayout(roll);
   return {
     id: roll.id,
     title: roll.title,
-    tiles: roll.tiles.map(({id, width, height}) => ({id, width, height})),
+    fabric: layout.fabric,
+    overview: layout.overview,
+    tiles: layout.tiles,
   };
 }
 
@@ -87,6 +120,37 @@ export function renderTile(roll, id) {
     }
   }
   return pixels;
+}
+
+export function renderOverview(roll) {
+  const layout = fabricLayout(roll);
+  const {width, height, scale} = layout.overview;
+  const frame = new Uint8Array(width * height);
+  const placed = new Map(layout.tiles.map(tile => [tile.id, tile]));
+  for (const tile of roll.tiles) {
+    const at = placed.get(tile.id);
+    const pixels = renderTile(roll, tile.id);
+    for (let oy = 0; oy < Math.ceil(tile.height / scale); oy++) {
+      for (let ox = 0; ox < Math.ceil(tile.width / scale); ox++) {
+        let sum = 0;
+        let count = 0;
+        for (let dy = 0; dy < scale; dy++) {
+          for (let dx = 0; dx < scale; dx++) {
+            const x = ox * scale + dx;
+            const y = oy * scale + dy;
+            if (x < tile.width && y < tile.height) {
+              sum += pixels[y * tile.width + x];
+              count++;
+            }
+          }
+        }
+        const u = Math.floor((at.x + ox * scale) / scale);
+        const v = Math.floor((at.y + oy * scale) / scale);
+        frame[v * width + u] = Math.round(sum / count);
+      }
+    }
+  }
+  return frame;
 }
 
 export function canonicalMarks(roll, input) {

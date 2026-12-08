@@ -9,11 +9,12 @@ import {startMill} from '../mill/server.js';
 import {launch,runJourney} from '../lab/journey.js';
 import {workload} from '../lab/workloads.js';
 import {totals} from '../lab/trace.js';
+import {fabricLayout,renderTile} from '../mill/pattern.js';
 
 let dir,report,reportDir;
 const scenarios=[
-  {name:'handheld',version:'twill',actions:['inspect','submit'],width:390,height:760,cpu:2},
-  {name:'full-cycle',version:'plain',actions:['inspect','analyze','submit','review'],tile:2},
+  {name:'handheld',version:'twill',actions:['inspect','survey','zoom','submit'],width:390,height:760,cpu:2},
+  {name:'full-cycle',version:'plain',actions:['inspect','analyze','survey','zoom','submit','review'],tile:2},
   {name:'clean',version:'dense',actions:['inspect','analyze'],tile:1},
 ];
 before(async()=>{
@@ -42,11 +43,23 @@ test('Chromium paints grayscale tiles, records annotations and reviews only acti
   assert.equal(manual.observed.flagged,undefined);
   assert.equal(manual.workerBytes,0);
   assert.ok(!manual.timeline.resources.some(row=>[split.manifest.features.review,split.manifest.features.analysis].includes(row.name)));
+  const surveyRes=manual.timeline.resources.filter(row=>row.step==='survey');
+  assert.ok(surveyRes.some(row=>row.name==='overview/twill-8'));
+  assert.ok(!surveyRes.some(row=>row.name.startsWith('tiles/')),'首看全览不应下载原始图块');
+  const zoomRes=manual.timeline.resources.filter(row=>row.step==='zoom'&&row.name.startsWith('tiles/'))
+    .map(row=>row.name.split('/').pop()).sort();
+  assert.deepEqual(zoomRes,['swatch-04','swatch-05'],'放大只取得必要局部');
+  assert.deepEqual(manual.observed.zoom.tiles,['swatch-01','swatch-02','swatch-04','swatch-05']);
+  assert.equal(manual.observed.marks.length,3);
+  assert.deepEqual(manual.observed.zoom.marks.map(mark=>[mark.tile,mark.kind]),
+    [['swatch-05','stain'],['swatch-01','break']],'跨接缝标记保留原始位置和类别');
+  assert.ok(manual.observed.zoom.marks.every(mark=>mark.x>=0&&mark.y>=0));
   assert.equal(full.observed.review,'accepted');
   assert.ok(full.observed.flagged>300);
   assert.ok(full.workerBytes>0);
   assert.ok(full.timeline.resources.some(row=>row.name===split.manifest.features.analysis&&row.step==='analysis'));
   assert.ok(full.timeline.resources.some(row=>row.name===split.manifest.features.review&&row.step==='teacher'));
+  assert.ok(full.timeline.resources.some(row=>row.name==='overview/plain-8'&&row.step==='survey'));
   assert.equal(full.http.filter(row=>row.method==='POST').length,2);
   assert.equal(clean.observed.flagged,0);
   assert.equal(clean.observed.mark,undefined);
@@ -144,6 +157,73 @@ test('manual instrument supports multi-tile marks, undo, analysis then new tile'
     await teacher.locator('#review-filter').selectOption('submitted');
     await teacher.waitForFunction(()=>document.querySelector('#review-list').dataset.total==='0');
     assert.equal(service.records.get(id).state,'needs-work');
+  } finally {
+    await browser.close();
+    await service.close();
+  }
+});
+
+test('fabric view composes seam window, guards unconfirmed points and keeps tile practice',async()=>{
+  const root=path.join(dir,'fabric');
+  await compile(root);
+  const service=await startMill(root,{tileDelay:60});
+  const browser=await launch();
+  try {
+    const page=await browser.newPage({viewport:{width:1000,height:800}});
+    await page.goto(service.url);
+    await page.waitForFunction(()=>document.body.dataset.ready==='true');
+    const layout=fabricLayout(service.roll);
+    const clickFabric=(u,v)=>page.evaluate(([u,v,scale])=>{
+      const c=document.querySelector('#fabric');
+      const r=c.getBoundingClientRect();
+      let ix,iy;
+      if(c.dataset.mode==='zoom'){const w=c.dataset.window.split(',').map(Number);ix=u-w[0];iy=v-w[1];}
+      else{ix=u/scale;iy=v/scale;}
+      c.dispatchEvent(new MouseEvent('click',{clientX:r.left+(ix+0.5)*r.width/c.width,clientY:r.top+(iy+0.5)*r.height/c.height}));
+    },[u,v,layout.overview.scale]);
+    const tilesRequested=()=>service.requests.filter(row=>row.path.startsWith('/tiles/')).length;
+    const markAt=(x,y)=>page.evaluate(([cx,cy])=>{
+      const c=document.querySelector('#fabric');
+      const d=c.getContext('2d').getImageData(cx-4,cy-4,9,9).data;
+      for(let i=0;i<d.length;i+=4) if(d[i]>200&&d[i+1]>150&&d[i+2]<120) return true;
+      return false;
+    },[x,y]);
+    const before=tilesRequested();
+    await page.locator('#overview-open').click();
+    await page.waitForFunction(()=>document.querySelector('#fabric').dataset.ready==='true');
+    assert.equal(tilesRequested(),before,'全览不得请求原始图块');
+    const corner={u:layout.tiles[0].width,v:layout.tiles[0].height};
+    await clickFabric(corner.u,corner.v);
+    await page.waitForFunction(()=>document.querySelector('#fabric').dataset.mode==='zoom'&&document.querySelector('#fabric').dataset.ready==='true');
+    assert.equal(await page.locator('#mark-count').getAttribute('data-amount'),'0','放大本身不产生标记');
+    assert.equal(await page.locator('#fabric').getAttribute('data-tiles'),'swatch-01,swatch-02,swatch-04,swatch-05');
+    const win=(await page.locator('#fabric').getAttribute('data-window')).split(',').map(Number);
+    const pixel=(u,v)=>page.evaluate(([x,y])=>[...document.querySelector('#fabric').getContext('2d').getImageData(x,y,1,1).data],[u-win[0],v-win[1]]);
+    const raw=(id,x,y)=>{const t=service.roll.tiles.find(item=>item.id===id);return renderTile(service.roll,id)[y*t.width+x];};
+    const p1=raw('swatch-01',200,200);
+    assert.deepEqual(await pixel(200,200),[p1,p1,p1,255],'窗口左侧为原始图块像素');
+    const p2=raw('swatch-05',16,12);
+    assert.deepEqual(await pixel(400,300),[p2,p2,p2,255],'窗口接缝另一侧为原始图块像素');
+    await page.locator('#zoom-out').click();
+    await page.waitForFunction(()=>document.querySelector('#fabric').dataset.mode==='overview'&&document.querySelector('#fabric').dataset.ready==='true');
+    await clickFabric(700,700);
+    await page.evaluate(()=>document.querySelector('#fabric').click());
+    await page.waitForFunction(()=>document.querySelector('#fabric').dataset.mode==='zoom'&&document.querySelector('#fabric').dataset.ready==='true');
+    assert.equal(await page.locator('#mark-count').getAttribute('data-amount'),'0','细节未就绪时近似点不得入标记');
+    await clickFabric(720,710);
+    assert.equal(await page.locator('#mark-count').getAttribute('data-amount'),'1','就绪后确认为原始位置');
+    await page.locator('#zoom-out').click();
+    await page.waitForFunction(()=>document.querySelector('#fabric').dataset.mode==='overview'&&document.querySelector('#fabric').dataset.ready==='true');
+    assert.ok(await markAt(180,178),'全览按布面坐标显示同一标记');
+    await page.locator('#fabric-close').click();
+    assert.ok(await page.locator('#swatch').isVisible());
+    await page.locator('#tiles [data-tile="swatch-02"]').click();
+    await page.waitForFunction(()=>document.querySelector('#swatch').dataset.tile==='swatch-02'&&document.querySelector('#swatch').dataset.ready==='true');
+    await page.locator('#swatch').click({position:{x:30,y:30}});
+    assert.equal(await page.locator('#mark-count').getAttribute('data-amount'),'2','单图块练习继续可用');
+    await page.locator('#undo').click();
+    await page.locator('#undo').click();
+    assert.equal(await page.locator('#mark-count').getAttribute('data-amount'),'0');
   } finally {
     await browser.close();
     await service.close();

@@ -13,6 +13,11 @@ button[aria-pressed=true],#submit {background:#175472;color:white}
 button:disabled {opacity:.52;cursor:default}
 .controls {align-items:center}
 .picture {background:#e0e9ee;padding:1rem;min-height:10rem}
+#fabric-bar {display:flex;align-items:center;gap:.4rem;padding:.65rem;background:white;border-bottom:1px solid #d4e0e7}
+#fabric-bar[hidden] {display:none}
+#fabric-mode {font-weight:600}
+#review-fabric-panel {margin-top:.6rem}
+#review-locate {display:flex;flex-wrap:wrap;gap:.4rem;margin-block:.5rem}
 canvas {display:block;max-width:100%;height:auto;image-rendering:pixelated;background:white}
 canvas[hidden] {display:none}
 #workspace-tools {background:white;padding:1rem}

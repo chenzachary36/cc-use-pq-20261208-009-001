@@ -12,8 +12,10 @@ export function workload(raw) {
   if (!raw || !/^[a-z][a-z0-9-]{0,39}$/.test(raw.name)) throw new Error('需要工况编号');
   const actions = raw.actions ?? ['inspect'];
   if (!Array.isArray(actions) || actions[0] !== 'inspect' ||
-      actions.some(item => !['inspect','analyze','submit','review'].includes(item)) ||
+      actions.some(item => !['inspect','analyze','survey','zoom','submit','review'].includes(item)) ||
       new Set(actions).size !== actions.length ||
+      (actions.includes('zoom') && (!actions.includes('survey') ||
+        actions.indexOf('survey') > actions.indexOf('zoom'))) ||
       (actions.includes('review') && (!actions.includes('submit') || actions.at(-1) !== 'review'))) {
     throw new Error('无效操作轨迹');
   }
@@ -39,7 +41,7 @@ export function validatePlan(items) {
 }
 
 export const standardPlan = [
-  {name:'manual-mobile',actions:['inspect','submit'],version:'twill',width:390,height:740,cpu:3,throughput:2200,latency:65},
-  {name:'assisted-review',actions:['inspect','analyze','submit','review'],version:'plain',tile:2,count:16},
+  {name:'manual-mobile',actions:['inspect','survey','zoom','submit'],version:'twill',width:390,height:740,cpu:3,throughput:2200,latency:65},
+  {name:'assisted-review',actions:['inspect','analyze','survey','zoom','submit','review'],version:'plain',tile:2,count:16},
   {name:'clean-check',actions:['inspect','analyze'],version:'dense',tile:1,tileDelay:90},
 ];

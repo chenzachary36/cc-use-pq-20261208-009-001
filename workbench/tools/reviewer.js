@@ -1,4 +1,5 @@
-import {api,post,element,control,optionList,paint,tileBytes} from '../view.js';
+import {api,post,element,control,optionList,paint,tileBytes,tileCanvas,overviewBytes,paintOverview,paintWindow} from '../view.js';
+import {clampWindow,tilesInWindow,markFabric} from '../fabric.js';
 
 const statusNames = {submitted:'待复核',accepted:'通过','needs-work':'需改进'};
 
@@ -34,6 +35,44 @@ export function mountReview(container,roll) {
     }
   }
 
+  function mountFabric(panel,item) {
+    const overviewCanvas = element('canvas','',{id:'review-overview','aria-label':'提交布面全览'});
+    const locate = element('div','',{id:'review-locate'});
+    const zoomCanvas = element('canvas','',{id:'review-zoom',hidden:true,'aria-label':'标记原始细节'});
+    panel.replaceChildren(overviewCanvas,locate,zoomCanvas);
+    overviewCanvas.dataset.ready = 'false';
+    let locates = 0;
+    async function locateMark(mark) {
+      const token = ++locates;
+      const {u,v} = markFabric(roll,mark);
+      const rect = clampWindow(roll,u,v);
+      zoomCanvas.hidden = false;
+      zoomCanvas.dataset.ready = 'false';
+      zoomCanvas.dataset.window = [rect.x,rect.y,rect.width,rect.height].join(',');
+      const needed = tilesInWindow(roll,rect);
+      zoomCanvas.dataset.tiles = needed.map(tile => tile.id).join(',');
+      try {
+        const images = new Map(await Promise.all(needed.map(async tile => [tile.id,await tileCanvas(roll.id,tile)])));
+        if (token !== locates) return;
+        paintWindow(zoomCanvas,roll,rect,images,item.marks);
+        zoomCanvas.dataset.ready = 'true';
+      } catch (error) {
+        if (token === locates) status.textContent = error.message;
+      }
+    }
+    return (async () => {
+      const pixels = await overviewBytes(roll);
+      paintOverview(overviewCanvas,roll,pixels,item.marks);
+      overviewCanvas.dataset.ready = 'true';
+      item.marks.forEach((mark,index) => {
+        const trigger = control('定位 ' + (index + 1) + ' · ' + mark.tile + ' · ' + mark.x + ',' + mark.y);
+        trigger.dataset.locate = String(index);
+        trigger.addEventListener('click',() => void locateMark(mark));
+        locate.append(trigger);
+      });
+    })();
+  }
+
   async function show(id) {
     const current = ++generation;
     try {
@@ -66,7 +105,18 @@ export function mountReview(container,roll) {
       const assessment = element('p',
         '匹配 ' + item.accuracy.matched + ' · 多标 ' + item.accuracy.extra + ' · 漏标 ' + item.accuracy.missed,
         {id:'review-assessment'});
-      detail.append(element('h3',item.student),assessment,figures,canvas);
+      const fabricToggle = control('布面复核','review-fabric');
+      const fabricPanel = element('section','',{id:'review-fabric-panel',hidden:true});
+      fabricToggle.addEventListener('click',async () => {
+        fabricPanel.hidden = false;
+        fabricToggle.disabled = true;
+        try {
+          await mountFabric(fabricPanel,item);
+        } catch (error) {
+          status.textContent = error.message;
+        }
+      });
+      detail.append(element('h3',item.student),assessment,figures,canvas,fabricToggle,fabricPanel);
       if (item.state === 'submitted') {
         const note = element('textarea','',{id:'teacher-note',maxlength:240,placeholder:'复核意见'});
         detail.append(note);

@@ -87,6 +87,13 @@ test('runtime serves exact published and binary assets with separate caching lif
     assert.equal(raw.headers['vary'],'Accept-Encoding');
     assert.match(raw.headers['cache-control'],/immutable/);
     const index=JSON.parse((await send(server.url+'/api/roll')).body);
+    assert.ok(Number.isInteger(index.fabric.width)&&index.overview.scale===4);
+    const survey=await send(server.url+'/overview/'+index.id);
+    assert.equal(survey.status,200);
+    assert.equal(survey.body.length,index.overview.width*index.overview.height);
+    assert.match(survey.headers['cache-control'],/private/);
+    assert.deepEqual((await send(server.url+'/overview/'+index.id)).body,survey.body);
+    assert.equal((await send(server.url+'/overview/wrong')).status,404);
     const tile=index.tiles[0];
     const target='/tiles/'+index.id+'/'+tile.id;
     const image=await send(server.url+target);
